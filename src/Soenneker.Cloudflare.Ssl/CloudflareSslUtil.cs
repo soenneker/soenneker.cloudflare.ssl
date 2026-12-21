@@ -1,10 +1,12 @@
-using Microsoft.Extensions.Logging;
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Soenneker.Cloudflare.OpenApiClient;
-using Soenneker.Cloudflare.Ssl.Abstract;
+using Microsoft.Extensions.Logging;
+using Microsoft.Kiota.Abstractions;
 using Soenneker.Cloudflare.OpenApiClient.Models;
+using Soenneker.Cloudflare.OpenApiClient.Zones.Item.Ssl.Universal.Settings;
+using Soenneker.Cloudflare.Ssl.Abstract;
 using Soenneker.Cloudflare.Utils.Client.Abstract;
 using Soenneker.Extensions.Task;
 using Soenneker.Extensions.ValueTask;
@@ -14,6 +16,30 @@ namespace Soenneker.Cloudflare.Ssl;
 /// <inheritdoc cref="ICloudflareSslUtil" />
 public sealed class CloudflareSslUtil : ICloudflareSslUtil
 {
+    private static readonly Action<ILogger, string?, Exception?> _logGetSslSettings =
+        LoggerMessage.Define<string?>(LogLevel.Information, default, "Getting SSL settings for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logGetSslSettingsFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error getting SSL settings for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logUpdateSslSettings =
+        LoggerMessage.Define<string?>(LogLevel.Information, default, "Updating SSL settings for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logUpdateSslSettingsFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error updating SSL settings for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logEnableUniversalSsl =
+        LoggerMessage.Define<string?>(LogLevel.Information, default, "Enabling Universal SSL for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logEnableUniversalSslFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error enabling Universal SSL for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logDisableUniversalSsl =
+        LoggerMessage.Define<string?>(LogLevel.Information, default, "Disabling Universal SSL for zone {ZoneId}");
+
+    private static readonly Action<ILogger, string?, Exception?> _logDisableUniversalSslFailed =
+        LoggerMessage.Define<string?>(LogLevel.Error, default, "Error disabling Universal SSL for zone {ZoneId}");
+
     private readonly ICloudflareClientUtil _client;
     private readonly ILogger<CloudflareSslUtil> _logger;
 
@@ -26,15 +52,15 @@ public sealed class CloudflareSslUtil : ICloudflareSslUtil
     public async ValueTask<TlsCertificatesAndHostnamesSslUniversalSettingsResponse?> GetSslSettings(string zoneId,
         CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Getting SSL settings for zone {ZoneId}", zoneId);
-        CloudflareOpenApiClient client = await _client.Get(cancellationToken).NoSync();
+        _logGetSslSettings(_logger, zoneId, null);
+        IRequestAdapter adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
         try
         {
-            return await client.Zones[zoneId].Ssl.Universal.Settings.GetAsync(cancellationToken: cancellationToken).NoSync();
+            return await BuildUniversalSettings(adapter, zoneId).GetAsync(cancellationToken: cancellationToken).NoSync();
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error getting SSL settings for zone {ZoneId}", zoneId);
+            _logGetSslSettingsFailed(_logger, zoneId, ex);
             throw;
         }
     }
@@ -42,15 +68,15 @@ public sealed class CloudflareSslUtil : ICloudflareSslUtil
     public async ValueTask<TlsCertificatesAndHostnamesSslUniversalSettingsResponse?> UpdateSslSettings(string zoneId,
         TlsCertificatesAndHostnamesUniversal settings, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Updating SSL settings for zone {ZoneId}", zoneId);
-        CloudflareOpenApiClient client = await _client.Get(cancellationToken).NoSync();
+        _logUpdateSslSettings(_logger, zoneId, null);
+        IRequestAdapter adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
         try
         {
-            return await client.Zones[zoneId].Ssl.Universal.Settings.PatchAsync(settings, cancellationToken: cancellationToken).NoSync();
+            return await BuildUniversalSettings(adapter, zoneId).PatchAsync(settings, cancellationToken: cancellationToken).NoSync();
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error updating SSL settings for zone {ZoneId}", zoneId);
+            _logUpdateSslSettingsFailed(_logger, zoneId, ex);
             throw;
         }
     }
@@ -58,8 +84,8 @@ public sealed class CloudflareSslUtil : ICloudflareSslUtil
     public async ValueTask<TlsCertificatesAndHostnamesSslUniversalSettingsResponse?> EnableUniversalSsl(string zoneId,
         CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Enabling Universal SSL for zone {ZoneId}", zoneId);
-        CloudflareOpenApiClient client = await _client.Get(cancellationToken).NoSync();
+        _logEnableUniversalSsl(_logger, zoneId, null);
+        IRequestAdapter adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
         try
         {
             var settings = new TlsCertificatesAndHostnamesUniversal
@@ -67,11 +93,11 @@ public sealed class CloudflareSslUtil : ICloudflareSslUtil
                 Enabled = true
             };
 
-            return await client.Zones[zoneId].Ssl.Universal.Settings.PatchAsync(settings, cancellationToken: cancellationToken).NoSync();
+            return await BuildUniversalSettings(adapter, zoneId).PatchAsync(settings, cancellationToken: cancellationToken).NoSync();
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error enabling Universal SSL for zone {ZoneId}", zoneId);
+            _logEnableUniversalSslFailed(_logger, zoneId, ex);
             throw;
         }
     }
@@ -79,8 +105,8 @@ public sealed class CloudflareSslUtil : ICloudflareSslUtil
     public async ValueTask<TlsCertificatesAndHostnamesSslUniversalSettingsResponse?> DisableUniversalSsl(string zoneId,
         CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Disabling Universal SSL for zone {ZoneId}", zoneId);
-        CloudflareOpenApiClient client = await _client.Get(cancellationToken).NoSync();
+        _logDisableUniversalSsl(_logger, zoneId, null);
+        IRequestAdapter adapter = await _client.GetRequestAdapter(cancellationToken).NoSync();
         try
         {
             var settings = new TlsCertificatesAndHostnamesUniversal
@@ -88,11 +114,11 @@ public sealed class CloudflareSslUtil : ICloudflareSslUtil
                 Enabled = false
             };
 
-            return await client.Zones[zoneId].Ssl.Universal.Settings.PatchAsync(settings, cancellationToken: cancellationToken).NoSync();
+            return await BuildUniversalSettings(adapter, zoneId).PatchAsync(settings, cancellationToken: cancellationToken).NoSync();
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error disabling Universal SSL for zone {ZoneId}", zoneId);
+            _logDisableUniversalSslFailed(_logger, zoneId, ex);
             throw;
         }
     }
@@ -104,4 +130,10 @@ public sealed class CloudflareSslUtil : ICloudflareSslUtil
     [Obsolete("This method controls Universal SSL, not Always Use HTTPS. Use DisableUniversalSsl instead.")]
     public ValueTask<TlsCertificatesAndHostnamesSslUniversalSettingsResponse?> DisableAlwaysUseHttps(string zoneId,
         CancellationToken cancellationToken = default) => DisableUniversalSsl(zoneId, cancellationToken);
+
+    internal static SettingsRequestBuilder BuildUniversalSettings(IRequestAdapter adapter, string zoneId)
+    {
+        string baseUrl = adapter.BaseUrl ?? throw new InvalidOperationException("The Cloudflare request adapter has no base URL.");
+        return new SettingsRequestBuilder(new Dictionary<string, object> { ["baseurl"] = baseUrl, ["zoneId"] = zoneId }, adapter);
+    }
 }
